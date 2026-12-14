@@ -20,6 +20,10 @@ const Player = {
     crossfadeSeconds: 0, // 크로스페이드 시간 (0 = 해제, 1~8초)
     _isCrossfadingOut: false,
     _crossfadeInTimer: null,
+    _playingSong: null,
+    _pendingSeekSongId: null,
+    _stopTimeTriggered: false,
+    _lastSavedPosTime: 0,
 
     // ─── LRC 싱크 가사 ───
     lrcLines: [],        // [{ time: 초, text: '가사' }, ...]
@@ -64,6 +68,11 @@ const Player = {
         if (savedCrossfade !== null) {
             this.crossfadeSeconds = parseInt(savedCrossfade) || 0;
         }
+
+        // 창을 닫기 전 '재생 위치 기억' 곡의 현재 위치 저장
+        window.addEventListener('beforeunload', () => {
+            this._saveRememberedPosition(this._playingSong || this.currentSong(), true);
+        });
     },
 
     _bindEvents() {
@@ -73,6 +82,24 @@ const Player = {
             if (!this.isDragging) {
                 this._updateProgress();
             }
+
+            const song = this.currentSong();
+
+            // 재생 위치 기억 (2초 간격 저장)
+            if (song && song.remember_position && this.isPlaying) {
+                this._saveRememberedPosition(song, false);
+            }
+
+            // 곡별 중단 시간(stop_time) 도달 시 자동 종료
+            if (song && song.stop_time > 0 && !this.isDragging && !this._stopTimeTriggered && audio.duration > 0) {
+                const effectiveStop = this._getEffectiveStopTime(song, audio.duration);
+                if (effectiveStop < audio.duration && audio.currentTime >= effectiveStop) {
+                    this._stopTimeTriggered = true;
+                    this._onTrackEnd();
+                    return;
+                }
+            }
+
             // 스마트 크로스페이드 (곡 종료 직전 볼륨 페이드아웃)
             this._handleCrossfadeTimeUpdate();
 
@@ -89,6 +116,27 @@ const Player = {
 
         audio.addEventListener('loadedmetadata', () => {
             document.getElementById('total-time').textContent = this._formatTime(audio.duration);
+
+            const song = this.currentSong();
+            if (song && this._pendingSeekSongId === song.id && audio.duration > 0) {
+                this._pendingSeekSongId = null;
+                const startTime = this._getEffectiveStartTime(song);
+                const stopTime = this._getEffectiveStopTime(song, audio.duration);
+
+                let appliedResume = false;
+                if (song.remember_position) {
+                    const savedPos = parseFloat(localStorage.getItem(`mp-pos-song-${song.id}`));
+                    if (!isNaN(savedPos) && savedPos > startTime + 1 && savedPos < stopTime - 2) {
+                        audio.currentTime = savedPos;
+                        appliedResume = true;
+                        if (window.App) App.showToast(`⏱ 이전 위치(${this._formatTime(savedPos)})에서 이어서 재생합니다`);
+                    }
+                }
+                if (!appliedResume && startTime > 0 && startTime < stopTime) {
+                    audio.currentTime = startTime;
+                }
+                this._updateProgress();
+            }
         });
 
         audio.addEventListener('play', () => {
@@ -99,6 +147,7 @@ const Player = {
         audio.addEventListener('pause', () => {
             this.isPlaying = false;
             this._updatePlayButton();
+            this._saveRememberedPosition(this._playingSong || this.currentSong(), true);
         });
 
         audio.addEventListener('error', (e) => {
@@ -121,13 +170,16 @@ const Player = {
         // 반복
         document.getElementById('btn-repeat').addEventListener('click', () => this.toggleRepeat());
 
-        // 진행 바
+        // 진행 바 (마우스 + 모바일/태블릿 터치 지원)
         const progressContainer = document.getElementById('progress-container');
-        progressContainer.addEventListener('mousedown', (e) => this._onProgressMouseDown(e));
+        progressContainer.addEventListener('mousedown', (e) => this._onProgressStart(e));
+        progressContainer.addEventListener('touchstart', (e) => this._onProgressStart(e), { passive: false });
 
-        // 볼륨
+        // 볼륨 (마우스 + 터치 지원, 클릭/터치 영역 확대)
         const volumeContainer = document.getElementById('volume-container');
-        volumeContainer.addEventListener('mousedown', (e) => this._onVolumeMouseDown(e));
+        const volumeTouchTarget = volumeContainer.closest('.volume-slider-container') || volumeContainer;
+        volumeTouchTarget.addEventListener('mousedown', (e) => this._onVolumeStart(e));
+        volumeTouchTarget.addEventListener('touchstart', (e) => this._onVolumeStart(e), { passive: false });
         document.getElementById('btn-volume').addEventListener('click', () => this.toggleMute());
 
         // 큐 토글
@@ -175,48 +227,98 @@ const Player = {
             });
         }
 
-        // 스와이프 제스처 (아래로 쓸어내려 플레이어 닫기)
+        // 풀스크린 스와이프 제스처 (아래로 쓸어내려 닫기 + 좌우 스와이프로 이전/다음 곡 전환)
+        let touchStartX = 0;
         let touchStartY = 0;
+        let touchCurrentX = 0;
         let touchCurrentY = 0;
+        let swipeAxis = null; // 'x' | 'y' | null
+        const coverContainer = document.getElementById('player-cover-container');
+
         playerBar.addEventListener('touchstart', (e) => {
             if (!playerBar.classList.contains('expanded')) return;
-            
-            // 가사창 내부를 터치하여 스크롤 중일 때는 스와이프 닫기 제스처 무시
-            if (e.target.closest('#lyrics-panel') || e.target.closest('.lyrics-content')) return;
-            
+            if (e.touches.length !== 1) return;
+
+            // 가사창, 진행 바, 볼륨 바, 버튼 조작 시 스와이프 제스처 무시
+            if (
+                e.target.closest('#lyrics-panel') ||
+                e.target.closest('.lyrics-content') ||
+                e.target.closest('#progress-container') ||
+                e.target.closest('.volume-slider-container') ||
+                e.target.closest('button') ||
+                e.target.closest('input')
+            ) return;
+
+            touchStartX = e.touches[0].clientX;
             touchStartY = e.touches[0].clientY;
+            touchCurrentX = touchStartX;
             touchCurrentY = touchStartY;
+            swipeAxis = null;
         }, { passive: true });
 
         playerBar.addEventListener('touchmove', (e) => {
-            if (!playerBar.classList.contains('expanded') || touchStartY === 0) return;
-            if (e.target.closest('#lyrics-panel') || e.target.closest('.lyrics-content')) return;
+            if (!playerBar.classList.contains('expanded') || (touchStartX === 0 && touchStartY === 0)) return;
+            if (e.touches.length !== 1) return;
 
+            touchCurrentX = e.touches[0].clientX;
             touchCurrentY = e.touches[0].clientY;
-            const diff = touchCurrentY - touchStartY;
-            
-            // 아래로 끌어내리는 경우에만 애니메이션 작동
-            if (diff > 0) {
-                playerBar.style.transform = `translateY(${diff}px)`;
-                playerBar.style.transition = 'none';
+            const diffX = touchCurrentX - touchStartX;
+            const diffY = touchCurrentY - touchStartY;
+
+            // 일정 거리(10px) 이상 움직였을 때 가로/세로 축 고정
+            if (!swipeAxis) {
+                if (Math.abs(diffX) < 10 && Math.abs(diffY) < 10) return;
+                swipeAxis = Math.abs(diffX) > Math.abs(diffY) ? 'x' : 'y';
+            }
+
+            if (swipeAxis === 'y') {
+                // 아래로 끌어내리는 경우에만 닫기 애니메이션 작동
+                if (diffY > 0) {
+                    playerBar.style.transform = `translateY(${diffY}px)`;
+                    playerBar.style.transition = 'none';
+                }
+            } else if (swipeAxis === 'x' && coverContainer) {
+                // 좌우 스와이프: 커버가 손가락을 따라 살짝 이동하며 곡 전환 예고
+                const clampedX = Math.max(-140, Math.min(140, diffX * 0.55));
+                const opacity = Math.max(0.55, 1 - Math.abs(clampedX) / 260);
+                coverContainer.style.transition = 'none';
+                coverContainer.style.transform = `translateX(${clampedX}px)`;
+                coverContainer.style.opacity = `${opacity}`;
             }
         }, { passive: true });
 
-        playerBar.addEventListener('touchend', (e) => {
-            if (!playerBar.classList.contains('expanded') || touchStartY === 0) return;
-            
-            const diff = touchCurrentY - touchStartY;
-            
-            // 손을 떼면 인라인 스타일 제거 (CSS 트랜지션 원복)
+        const finishSwipe = () => {
+            if (!playerBar.classList.contains('expanded') || (touchStartX === 0 && touchStartY === 0)) return;
+
+            const diffX = touchCurrentX - touchStartX;
+            const diffY = touchCurrentY - touchStartY;
+
+            // 인라인 스타일 원복 (CSS 트랜지션 재활성화)
             playerBar.style.transition = '';
             playerBar.style.transform = '';
-            
-            // 120px 이상 끌어내렸으면 닫기 확정
-            if (diff > 120) {
-                playerBar.classList.remove('expanded');
+            if (coverContainer) {
+                coverContainer.style.transition = '';
+                coverContainer.style.transform = '';
+                coverContainer.style.opacity = '';
             }
+
+            if (swipeAxis === 'y' && diffY > 120) {
+                playerBar.classList.remove('expanded');
+            } else if (swipeAxis === 'x' && Math.abs(diffX) > 70) {
+                if (diffX < 0) {
+                    this.next();
+                } else {
+                    this.prev();
+                }
+            }
+
+            touchStartX = 0;
             touchStartY = 0;
-        });
+            swipeAxis = null;
+        };
+
+        playerBar.addEventListener('touchend', finishSwipe);
+        playerBar.addEventListener('touchcancel', finishSwipe);
 
         // 재생 속도 버튼
         document.getElementById('btn-speed').addEventListener('click', () => this.cycleSpeed());
@@ -273,65 +375,104 @@ const Player = {
 
     _bindKeyboard() {
         document.addEventListener('keydown', (e) => {
-            // 입력 필드에 포커스되어 있으면 무시
+            // Ctrl+F / Cmd+F: 상단 검색창으로 즉시 이동 (모달이 열려 있지 않을 때)
+            if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === 'KeyF') {
+                const openModal = document.querySelector('.dialog-overlay:not(.hidden)');
+                const searchInput = document.getElementById('search-input');
+                if (!openModal && searchInput) {
+                    e.preventDefault();
+                    searchInput.focus();
+                    searchInput.select();
+                }
+                return;
+            }
+
+            // 입력 필드에 포커스되어 있으면 일반 단축키 무시
             const tag = e.target.tagName.toLowerCase();
-            if (tag === 'input' || tag === 'textarea') return;
+            if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target.isContentEditable) {
+                if (e.code === 'Escape' && e.target.id === 'search-input') {
+                    e.target.blur();
+                }
+                return;
+            }
+
+            // ? 키: 단축키 도움말 토글
+            if (e.key === '?') {
+                e.preventDefault();
+                document.getElementById('shortcuts-modal').classList.toggle('hidden');
+                return;
+            }
+
+            const hasModifier = e.ctrlKey || e.metaKey || e.altKey;
 
             switch (e.code) {
                 case 'Space':       // 스페이스: 재생/일시정지
+                    if (hasModifier) return;
                     e.preventDefault();
                     this.togglePlay();
                     break;
-                case 'ArrowLeft':   // ←: 5초 되감기
+                case 'ArrowLeft':   // ←: 5초 되감기 / Shift+←: 이전 곡
+                    if (hasModifier) return;
                     e.preventDefault();
-                    if (this.audio.src) {
-                        this.audio.currentTime = Math.max(0, this.audio.currentTime - 5);
+                    if (e.shiftKey) {
+                        this.prev();
+                    } else if (this.audio.src) {
+                        const minStart = this._getEffectiveStartTime(this.currentSong());
+                        this.audio.currentTime = Math.max(minStart, this.audio.currentTime - 5);
                     }
                     break;
-                case 'ArrowRight':  // →: 5초 빨리감기
+                case 'ArrowRight':  // →: 5초 빨리감기 / Shift+→: 다음 곡
+                    if (hasModifier) return;
                     e.preventDefault();
-                    if (this.audio.src) {
-                        this.audio.currentTime = Math.min(this.audio.duration, this.audio.currentTime + 5);
+                    if (e.shiftKey) {
+                        this.next();
+                    } else if (this.audio.src) {
+                        const maxEnd = this._getEffectiveStopTime(this.currentSong(), this.audio.duration || 0);
+                        this.audio.currentTime = Math.min(maxEnd, this.audio.currentTime + 5);
                     }
                     break;
                 case 'ArrowUp':     // ↑: 볼륨 올리기
+                    if (hasModifier) return;
                     e.preventDefault();
                     this.setVolume(this.volume + 0.05);
                     break;
                 case 'ArrowDown':   // ↓: 볼륨 내리기
+                    if (hasModifier) return;
                     e.preventDefault();
                     this.setVolume(this.volume - 0.05);
                     break;
                 case 'KeyM':        // M: 음소거
+                    if (hasModifier) return;
                     this.toggleMute();
                     break;
-                case 'KeyN':        // N: 다음 곡 (Shift+N)
-                    if (e.shiftKey) {
+                case 'KeyR':        // R: 반복 모드 토글
+                    if (hasModifier) return;
+                    this.toggleRepeat();
+                    if (window.App) {
+                        const modeLabels = { none: '반복 안 함', all: '전체 반복', one: '한 곡 반복' };
+                        App.showToast(`반복 모드: ${modeLabels[this.repeatMode]}`);
+                    }
+                    break;
+                case 'KeyS':        // S: 셔플 재생 토글
+                    if (hasModifier) return;
+                    this.toggleShuffle();
+                    if (window.App) {
+                        App.showToast(this.isShuffle ? '셔플 재생 ON 🔀' : '셔플 재생 OFF');
+                    }
+                    break;
+                case 'KeyN':        // Shift+N: 다음 곡
+                    if (!hasModifier && e.shiftKey) {
                         this.next();
                     }
                     break;
-                case 'KeyP':        // P: 이전 곡 (Shift+P)
-                    if (e.shiftKey) {
+                case 'KeyP':        // Shift+P: 이전 곡
+                    if (!hasModifier && e.shiftKey) {
                         this.prev();
-                    }
-                    break;
-                case 'Slash':       // ? (Shift + /)
-                case 'Question':
-                    // e.key === '?' 로 확인하는 것이 가장 범용적입니다.
-                    if (e.key === '?') {
-                        e.preventDefault();
-                        document.getElementById('shortcuts-modal').classList.remove('hidden');
                     }
                     break;
                 case 'Escape':      // ESC: 모달 닫기
                     document.getElementById('shortcuts-modal').classList.add('hidden');
                     break;
-            }
-            
-            // e.key를 사용한 추가 검사
-            if (e.key === '?') {
-                e.preventDefault();
-                document.getElementById('shortcuts-modal').classList.remove('hidden');
             }
         });
         
@@ -377,6 +518,11 @@ const Player = {
     // ─── 재생 제어 ───
 
     async play(song, queue = null, index = 0) {
+        // 이전 곡의 '재생 위치 기억' 저장 (다른 곡으로 전환되기 직전)
+        if (this._playingSong && song && this._playingSong.id !== song.id) {
+            this._saveRememberedPosition(this._playingSong, true);
+        }
+
         if (queue) {
             this.queue = [...queue];
             this.currentIndex = index;
@@ -390,6 +536,11 @@ const Player = {
         }
 
         if (!song) return;
+
+        this._playingSong = song;
+        this._pendingSeekSongId = song.id;
+        this._stopTimeTriggered = false;
+        this._lastSavedPosTime = 0;
 
         const shouldFadeIn = this._isCrossfadingOut && this.crossfadeSeconds > 0;
         this._isCrossfadingOut = false;
@@ -406,6 +557,7 @@ const Player = {
 
         try {
             if (window.Equalizer) Equalizer.resume();
+            this.applySongOptions(song);
             await this.audio.play();
             if (shouldFadeIn) {
                 this._startCrossfadeIn();
@@ -485,7 +637,8 @@ const Player = {
         if (this.queue.length === 0) return;
 
         if (this.repeatMode === 'one') {
-            this.audio.currentTime = 0;
+            this._stopTimeTriggered = false;
+            this.audio.currentTime = this._getEffectiveStartTime(this.currentSong());
             this.audio.play();
             return;
         }
@@ -499,7 +652,7 @@ const Player = {
             const nextPos = this.shufflePos + 1;
             if (nextPos >= this.shuffleOrder.length) {
                 if (this.repeatMode === 'all') {
-                    // 전체 반복: 순서 다시 섭기
+                    // 전체 반복: 순서 다시 섞기
                     this._buildShuffleOrder();
                     this.shufflePos = 0;
                 } else {
@@ -508,6 +661,10 @@ const Player = {
                 }
             } else {
                 this.shufflePos = nextPos;
+            }
+            if (this.shuffleOrder.length === 0) {
+                this.audio.pause();
+                return;
             }
             const nextIndex = this.shuffleOrder[this.shufflePos];
             this.currentIndex = nextIndex;
@@ -530,9 +687,12 @@ const Player = {
     prev() {
         if (this.queue.length === 0) return;
 
-        // 3초 이상 재생했으면 시작으로
-        if (this.audio.currentTime > 3) {
-            this.audio.currentTime = 0;
+        const startTime = this._getEffectiveStartTime(this.currentSong());
+
+        // 시작 시점 이후 3초 이상 재생했으면 시작 시점으로 되감기
+        if (this.audio.currentTime > startTime + 3) {
+            this._stopTimeTriggered = false;
+            this.audio.currentTime = startTime;
             return;
         }
 
@@ -540,8 +700,9 @@ const Player = {
             // shuffleOrder에서 역방향 이동
             const prevPos = this.shufflePos - 1;
             if (prevPos < 0) {
-                // 시작에 도달하면 현재 곡 복시
-                this.audio.currentTime = 0;
+                // 시작에 도달하면 현재 곡 시작 시점으로 복귀
+                this._stopTimeTriggered = false;
+                this.audio.currentTime = startTime;
                 return;
             }
             this.shufflePos = prevPos;
@@ -606,11 +767,13 @@ const Player = {
         this._updateQueuePanel();
     },
 
-    // Fisher-Yates 셀플로 현재 곡 제외한 나머지 순서 섭기
+    // Fisher-Yates 셔플로 현재 곡 및 '임의 재생 동안에 건너뛰기' 곡 제외한 순서 섞기
     _buildShuffleOrder() {
         const indices = [];
         for (let i = 0; i < this.queue.length; i++) {
-            if (i !== this.currentIndex) indices.push(i);
+            if (i === this.currentIndex) continue;
+            if (this.queue[i] && this.queue[i].skip_when_shuffling) continue;
+            indices.push(i);
         }
         // Fisher-Yates 알고리즘
         for (let i = indices.length - 1; i > 0; i--) {
@@ -672,6 +835,9 @@ const Player = {
     // ─── 내부 함수 ───
 
     _onTrackEnd() {
+        // 끝까지 들은 곡의 기억된 위치는 초기화 (다음에 처음부터 재생)
+        this._clearRememberedPosition(this._playingSong || this.currentSong());
+
         if (this._sleepEndOfTrack) {
             this._cancelSleepTimer();
             this.audio.pause();
@@ -679,7 +845,8 @@ const Player = {
             return;
         }
         if (this.repeatMode === 'one') {
-            this.audio.currentTime = 0;
+            this._stopTimeTriggered = false;
+            this.audio.currentTime = this._getEffectiveStartTime(this.currentSong());
             this.audio.play();
         } else {
             this.next();
@@ -1132,54 +1299,117 @@ const Player = {
         Library.updateSongLike(songId, data.liked);
     },
 
-    // ─── 프로그래스 바 드래그 ───
+    // ─── 프로그래스 바 드래그 (마우스 + 터치 통합) ───
 
-    _onProgressMouseDown(e) {
+    _getClientX(e) {
+        if (e.touches && e.touches.length > 0) return e.touches[0].clientX;
+        if (e.changedTouches && e.changedTouches.length > 0) return e.changedTouches[0].clientX;
+        return e.clientX;
+    },
+
+    _onProgressStart(e) {
+        if (!this.audio.src) return;
+        const isTouch = e.type === 'touchstart';
+        if (isTouch) {
+            e.preventDefault();
+            e.stopPropagation();
+        }
+
+        const container = document.getElementById('progress-container');
+        container.classList.add('dragging');
         this.isDragging = true;
         this._onProgressMove(e);
 
-        const onMove = (e) => this._onProgressMove(e);
-        const onUp = () => {
+        const onMove = (moveEvent) => {
+            if (isTouch) moveEvent.preventDefault();
+            this._onProgressMove(moveEvent);
+        };
+        const onEnd = () => {
             this.isDragging = false;
-            document.removeEventListener('mousemove', onMove);
-            document.removeEventListener('mouseup', onUp);
+            container.classList.remove('dragging');
+            if (isTouch) {
+                document.removeEventListener('touchmove', onMove);
+                document.removeEventListener('touchend', onEnd);
+                document.removeEventListener('touchcancel', onEnd);
+            } else {
+                document.removeEventListener('mousemove', onMove);
+                document.removeEventListener('mouseup', onEnd);
+            }
         };
 
-        document.addEventListener('mousemove', onMove);
-        document.addEventListener('mouseup', onUp);
+        if (isTouch) {
+            document.addEventListener('touchmove', onMove, { passive: false });
+            document.addEventListener('touchend', onEnd);
+            document.addEventListener('touchcancel', onEnd);
+        } else {
+            document.addEventListener('mousemove', onMove);
+            document.addEventListener('mouseup', onEnd);
+        }
     },
 
     _onProgressMove(e) {
         const container = document.getElementById('progress-container');
         const rect = container.getBoundingClientRect();
-        const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+        if (!rect.width) return;
+
+        const clientX = this._getClientX(e);
+        const pct = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
         const time = pct * (this.audio.duration || 0);
 
         this.audio.currentTime = time;
         document.getElementById('progress-fill').style.width = `${pct * 100}%`;
         document.getElementById('progress-thumb').style.left = `${pct * 100}%`;
         document.getElementById('current-time').textContent = this._formatTime(time);
+
+        // 탐색 중 가사 싱크도 즉시 따라오도록 반영
+        if (this.isLrcMode && !document.getElementById('lyrics-panel').classList.contains('hidden')) {
+            this._syncLyrics(time + this._getCurrentLrcOffset());
+        }
     },
 
-    // ─── 볼륨 바 드래그 ───
+    // ─── 볼륨 바 드래그 (마우스 + 터치 통합) ───
 
-    _onVolumeMouseDown(e) {
+    _onVolumeStart(e) {
+        const isTouch = e.type === 'touchstart';
+        if (isTouch) {
+            e.preventDefault();
+            e.stopPropagation();
+        }
+
         this._onVolumeMove(e);
 
-        const onMove = (e) => this._onVolumeMove(e);
-        const onUp = () => {
-            document.removeEventListener('mousemove', onMove);
-            document.removeEventListener('mouseup', onUp);
+        const onMove = (moveEvent) => {
+            if (isTouch) moveEvent.preventDefault();
+            this._onVolumeMove(moveEvent);
+        };
+        const onEnd = () => {
+            if (isTouch) {
+                document.removeEventListener('touchmove', onMove);
+                document.removeEventListener('touchend', onEnd);
+                document.removeEventListener('touchcancel', onEnd);
+            } else {
+                document.removeEventListener('mousemove', onMove);
+                document.removeEventListener('mouseup', onEnd);
+            }
         };
 
-        document.addEventListener('mousemove', onMove);
-        document.addEventListener('mouseup', onUp);
+        if (isTouch) {
+            document.addEventListener('touchmove', onMove, { passive: false });
+            document.addEventListener('touchend', onEnd);
+            document.addEventListener('touchcancel', onEnd);
+        } else {
+            document.addEventListener('mousemove', onMove);
+            document.addEventListener('mouseup', onEnd);
+        }
     },
 
     _onVolumeMove(e) {
         const container = document.getElementById('volume-container');
         const rect = container.getBoundingClientRect();
-        const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+        if (!rect.width) return;
+
+        const clientX = this._getClientX(e);
+        const pct = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
         this.setVolume(pct);
     },
 
@@ -1370,6 +1600,52 @@ const Player = {
         }
     },
 
+    // ─── 곡별 옵션 (시작/중단, 위치 기억, 볼륨 보정, 곡별 EQ) ───
+
+    _getEffectiveStartTime(song) {
+        if (!song || !song.start_time) return 0;
+        const val = parseFloat(song.start_time);
+        return (!isNaN(val) && val > 0) ? val : 0;
+    },
+
+    _getEffectiveStopTime(song, duration) {
+        const dur = duration || 0;
+        if (!song || !song.stop_time || dur <= 0) return dur;
+        const start = this._getEffectiveStartTime(song);
+        const stop = parseFloat(song.stop_time);
+        if (!isNaN(stop) && stop > start + 0.5 && stop < dur) {
+            return stop;
+        }
+        return dur;
+    },
+
+    _saveRememberedPosition(song, force = false) {
+        if (!song || !song.remember_position || !this.audio) return;
+        const now = Date.now();
+        if (!force && now - this._lastSavedPosTime < 2000) return;
+
+        const current = this.audio.currentTime;
+        const duration = this.audio.duration || 0;
+        if (isNaN(current) || current <= 0 || duration <= 0) return;
+
+        const stopTime = this._getEffectiveStopTime(song, duration);
+        if (current < stopTime - 1) {
+            localStorage.setItem(`mp-pos-song-${song.id}`, current.toFixed(1));
+            this._lastSavedPosTime = now;
+        }
+    },
+
+    _clearRememberedPosition(song) {
+        if (!song) return;
+        localStorage.removeItem(`mp-pos-song-${song.id}`);
+    },
+
+    applySongOptions(song) {
+        if (!window.Equalizer) return;
+        Equalizer.setSongVolumeAdjustment(song ? (song.volume_adjustment || 0) : 0);
+        Equalizer.applySongPreset(song ? (song.equalizer || '') : '');
+    },
+
     // ─── 스마트 크로스페이드 ───
 
     setCrossfade(seconds) {
@@ -1385,9 +1661,12 @@ const Player = {
         if (this.crossfadeSeconds <= 0 || !this.isPlaying || this.isDragging) return;
         const duration = this.audio.duration;
         const current = this.audio.currentTime;
-        if (!duration || isNaN(duration) || duration <= this.crossfadeSeconds * 2) return;
+        const song = this.currentSong();
+        const effectiveStart = this._getEffectiveStartTime(song);
+        const effectiveEnd = this._getEffectiveStopTime(song, duration);
+        if (!effectiveEnd || isNaN(effectiveEnd) || (effectiveEnd - effectiveStart) <= this.crossfadeSeconds * 2) return;
 
-        const remaining = duration - current;
+        const remaining = effectiveEnd - current;
         if (remaining <= this.crossfadeSeconds && remaining > 0.15) {
             this._isCrossfadingOut = true;
             const ratio = Math.max(0, Math.min(1, remaining / this.crossfadeSeconds));

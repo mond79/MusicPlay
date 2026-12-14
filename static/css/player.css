@@ -244,6 +244,7 @@
     align-items: center;
     cursor: pointer;
     position: relative;
+    touch-action: none;
 }
 
 .progress-bar-bg {
@@ -255,7 +256,8 @@
     transition: height var(--transition-fast);
 }
 
-.progress-bar-container:hover .progress-bar-bg {
+.progress-bar-container:hover .progress-bar-bg,
+.progress-bar-container.dragging .progress-bar-bg {
     height: 6px;
 }
 
@@ -268,7 +270,12 @@
     transition: width 0.1s linear, background 0.8s ease;
 }
 
-.progress-bar-container:hover .progress-bar-fill {
+.progress-bar-container.dragging .progress-bar-fill {
+    transition: none;
+}
+
+.progress-bar-container:hover .progress-bar-fill,
+.progress-bar-container.dragging .progress-bar-fill {
     background: var(--accent-hover);
 }
 
@@ -282,12 +289,17 @@
     left: 0%;
     transform: translate(-50%, -50%);
     opacity: 0;
-    transition: opacity var(--transition-fast);
+    transition: opacity var(--transition-fast), transform var(--transition-fast);
     box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
 }
 
-.progress-bar-container:hover .progress-bar-thumb {
+.progress-bar-container:hover .progress-bar-thumb,
+.progress-bar-container.dragging .progress-bar-thumb {
     opacity: 1;
+}
+
+.progress-bar-container.dragging .progress-bar-thumb {
+    transform: translate(-50%, -50%) scale(1.25);
 }
 
 /* ─── 오른쪽 컨트롤 ─── */
@@ -318,6 +330,7 @@
     display: flex;
     align-items: center;
     cursor: pointer;
+    touch-action: none;
 }
 
 .volume-bar-bg {

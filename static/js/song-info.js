@@ -292,6 +292,15 @@ const SongInfo = {
         document.getElementById('info-stop-check').addEventListener('change', (e) => {
             document.getElementById('info-stop-time').disabled = !e.target.checked;
         });
+
+        const volSlider = document.getElementById('info-volume-adj');
+        const volVal = document.getElementById('info-volume-adj-val');
+        if (volSlider && volVal) {
+            volSlider.addEventListener('input', () => {
+                const v = parseInt(volSlider.value) || 0;
+                volVal.textContent = `${v > 0 ? '+' : ''}${v}%`;
+            });
+        }
     },
 
     // ─── 별점 ───
@@ -414,7 +423,10 @@ const SongInfo = {
         document.getElementById('info-stop-time').disabled = !s.stop_time;
         document.getElementById('info-remember-pos').checked = !!s.remember_position;
         document.getElementById('info-skip-shuffle').checked = !!s.skip_when_shuffling;
-        document.getElementById('info-volume-adj').value = s.volume_adjustment || 0;
+        const volAdj = parseInt(s.volume_adjustment) || 0;
+        document.getElementById('info-volume-adj').value = volAdj;
+        const volValEl = document.getElementById('info-volume-adj-val');
+        if (volValEl) volValEl.textContent = `${volAdj > 0 ? '+' : ''}${volAdj}%`;
         document.getElementById('info-equalizer').value = s.equalizer || '';
 
         // 탭 5: 정렬
@@ -468,9 +480,17 @@ const SongInfo = {
                 });
             }
 
+            // 재생 대기열 내 같은 곡 정보도 즉시 동기화
+            if (result.song && window.Player && Array.isArray(Player.queue)) {
+                Player.queue.forEach(qSong => {
+                    if (qSong.id === savedSongId) Object.assign(qSong, result.song);
+                });
+            }
+
             if (Player.currentSong() && Player.currentSong().id === savedSongId && result.song) {
                 Object.assign(Player.currentSong(), result.song);
                 Player._updateNowPlaying(Player.currentSong());
+                Player.applySongOptions(Player.currentSong());
                 if (hadCoverUpdate) {
                     const playerCover = document.getElementById('player-cover');
                     if (playerCover) playerCover.src = `/api/songs/${savedSongId}/cover?t=${ts}`;
@@ -499,6 +519,14 @@ const SongInfo = {
     },
 
     _collectFormData() {
+        const startChecked = document.getElementById('info-start-check').checked;
+        const stopChecked = document.getElementById('info-stop-check').checked;
+        const parsedStart = startChecked ? this._parseTime(document.getElementById('info-start-time').value) : 0;
+        let parsedStop = stopChecked ? this._parseTime(document.getElementById('info-stop-time').value) : 0;
+        if (parsedStop > 0 && parsedStop <= parsedStart) {
+            parsedStop = 0;
+        }
+
         return {
             title: document.getElementById('info-title').value,
             artist: document.getElementById('info-artist').value,
@@ -519,6 +547,8 @@ const SongInfo = {
             comment: document.getElementById('info-comment').value,
             lyrics: document.getElementById('info-lyrics').value,
             media_kind: document.getElementById('info-media-kind').value,
+            start_time: parsedStart,
+            stop_time: parsedStop,
             remember_position: document.getElementById('info-remember-pos').checked ? 1 : 0,
             skip_when_shuffling: document.getElementById('info-skip-shuffle').checked ? 1 : 0,
             volume_adjustment: parseInt(document.getElementById('info-volume-adj').value) || 0,
@@ -532,6 +562,18 @@ const SongInfo = {
     },
 
     // ─── 유틸리티 ───
+
+    _parseTime(str) {
+        if (!str) return 0;
+        const trimmed = String(str).trim();
+        if (!trimmed) return 0;
+        const parts = trimmed.split(':').map(p => parseFloat(p));
+        if (parts.some(n => isNaN(n) || n < 0)) return 0;
+        if (parts.length === 1) return parts[0];
+        if (parts.length === 2) return parts[0] * 60 + parts[1];
+        if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+        return 0;
+    },
 
     _formatFileSize(bytes) {
         if (!bytes) return '';

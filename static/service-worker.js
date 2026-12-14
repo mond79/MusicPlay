@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mondplay-v5';
+const CACHE_NAME = 'mondplay-v6';
 
 // 서비스 워커 설치: 오프라인 캐시는 PWA 뱃지 조건 충족을 위해 기본적으로 구현
 self.addEventListener('install', (event) => {

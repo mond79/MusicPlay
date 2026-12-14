@@ -7,24 +7,42 @@ const Equalizer = {
     source: null,
     analyser: null,
     compressor: null,
+    songGain: null,
     filters: [],
     isEnabled: false,
     isNormEnabled: false,
+    userEnabled: false,
+    userGains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    activeSongPreset: '',
+    songVolumeAdj: 0,
     
     // 10 밴드 주파수
     frequencies: [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000],
     
     presets: {
-        'Flat':       [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        'Acoustic':   [5, 5, 4, 1, 2, 2, 3, 4, 3, 2],
-        'Bass Boost': [6, 5, 4, 2, 1, 0, 0, 0, 0, 0],
-        'Classical':  [5, 4, 3, 2, -2, -2, 0, 2, 4, 5],
-        'Dance':      [7, 6, 3, 0, 0, -2, -4, -4, 0, 0],
-        'Electronic': [4, 3, 1, 0, -2, 2, 1, 2, 3, 4],
-        'Hip-Hop':    [5, 4, 2, 3, -1, -2, 1, 2, -1, 1],
-        'Pop':        [-2, -1, 2, 3, 4, 4, 2, 0, -1, -2],
-        'R&B':        [3, 2, -1, 1, 3, 2, 1, 2, 1, 2],
-        'Rock':       [5, 4, 3, 1, -1, -2, 1, 3, 4, 5]
+        'Flat':           [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        'Acoustic':       [5, 5, 4, 1, 2, 2, 3, 4, 3, 2],
+        'Bass Boost':     [6, 5, 4, 2, 1, 0, 0, 0, 0, 0],
+        'Bass Booster':   [6, 5, 4, 2, 1, 0, 0, 0, 0, 0],
+        'Bass Reducer':   [-6, -5, -4, -2, -1, 0, 0, 0, 0, 0],
+        'Classical':      [5, 4, 3, 2, -2, -2, 0, 2, 4, 5],
+        'Dance':          [7, 6, 3, 0, 0, -2, -4, -4, 0, 0],
+        'Deep':           [5, 4, 2, 1, 3, 2, 1, -2, -4, -5],
+        'Electronic':     [4, 3, 1, 0, -2, 2, 1, 2, 3, 4],
+        'Hip-Hop':        [5, 4, 2, 3, -1, -2, 1, 2, -1, 1],
+        'Jazz':           [4, 3, 1, 2, -2, -2, 0, 1, 3, 4],
+        'Latin':          [4, 3, 0, 0, -2, -2, -2, 0, 3, 5],
+        'Loudness':       [6, 4, 0, 0, -2, 0, -1, -5, 5, 1],
+        'Lounge':         [-3, -2, -1, 1, 4, 2, 0, -1, 2, 1],
+        'Piano':          [3, 2, 0, 3, 3, 2, 4, 5, 3, 4],
+        'Pop':            [-2, -1, 2, 3, 4, 4, 2, 0, -1, -2],
+        'R&B':            [3, 2, -1, 1, 3, 2, 1, 2, 1, 2],
+        'Rock':           [5, 4, 3, 1, -1, -2, 1, 3, 4, 5],
+        'Small Speakers': [6, 4, 4, 2, 1, 0, -1, -3, -4, -5],
+        'Spoken Word':    [-4, -1, 0, 1, 4, 5, 5, 4, 2, 0],
+        'Treble Booster': [0, 0, 0, 0, 0, 1, 2, 4, 5, 6],
+        'Treble Reducer': [0, 0, 0, 0, 0, -1, -2, -4, -5, -6],
+        'Vocal Booster':  [-2, -3, -3, 1, 4, 4, 3, 2, 0, -1]
     },
 
     init() {
@@ -35,13 +53,16 @@ const Equalizer = {
         if (saved) {
             try {
                 const data = JSON.parse(saved);
-                this.isEnabled = data.enabled || false;
+                this.userEnabled = data.enabled || false;
+                this.isEnabled = this.userEnabled;
+                if (Array.isArray(data.gains) && data.gains.length === this.frequencies.length) {
+                    this.userGains = data.gains.map(v => parseFloat(v) || 0);
+                }
                 
                 // AudioContext는 사용자 상호작용 후 생성/초기화되므로 UI만 먼저 세팅
                 document.getElementById('eq-toggle').checked = this.isEnabled;
-                if (data.gains) {
-                    this._updateSlidersTo(data.gains);
-                }
+                document.getElementById('eq-sliders').classList.toggle('disabled', !this.isEnabled);
+                this._updateSlidersTo(this.userGains);
             } catch(e) {}
         }
 
@@ -87,10 +108,14 @@ const Equalizer = {
             this.compressor.attack.value = 0.003;
             this.compressor.release.value = 0.25;
 
+            // 곡별 볼륨 보정용 GainNode (-100% ~ +100% -> 0.0 ~ 2.0)
+            this.songGain = this.audioCtx.createGain();
+            this._applySongGainValue();
+
             // 소스 연결 체인
             this.source = this.audioCtx.createMediaElementSource(audioEl);
             
-            // 체인 연결: source → filters → compressor → analyser → destination
+            // 체인 연결: source → [filters] → [compressor] → songGain → analyser → destination
             this._rebuildChain();
 
             // 초기 게인 적용
@@ -103,6 +128,7 @@ const Equalizer = {
             this.audioCtx = null;
             this.analyser = null;
             this.source = null;
+            this.songGain = null;
         }
     },
 
@@ -124,20 +150,18 @@ const Equalizer = {
             if (e.target === modal) modal.classList.add('hidden');
         });
 
-        // 켜기/끄기 토글
+        // 켜기/끄기 토글 (수동 변경 시 사용자 기본값으로 저장)
         const toggle = document.getElementById('eq-toggle');
         toggle.addEventListener('change', (e) => {
-            this.isEnabled = e.target.checked;
+            this.activeSongPreset = '';
+            this.userEnabled = e.target.checked;
+            this.isEnabled = this.userEnabled;
             this._saveState();
             
             if (!this.audioCtx) this._initAudioContext();
             this._rebuildChain();
             
-            if (this.isEnabled) {
-                document.getElementById('eq-sliders').classList.remove('disabled');
-            } else {
-                document.getElementById('eq-sliders').classList.add('disabled');
-            }
+            document.getElementById('eq-sliders').classList.toggle('disabled', !this.isEnabled);
         });
 
         // 슬라이더 변경 이벤트
@@ -145,6 +169,8 @@ const Equalizer = {
         sliders.forEach((slider, idx) => {
             slider.addEventListener('input', (e) => {
                 const val = parseFloat(e.target.value);
+                this.activeSongPreset = '';
+                this.userGains[idx] = val;
                 if (this.filters[idx]) {
                     this.filters[idx].gain.value = val;
                 }
@@ -157,6 +183,7 @@ const Equalizer = {
         
         // 프리셋 옵션 채우기
         for (let key in this.presets) {
+            if (key === 'Bass Boost') continue; // 'Bass Booster'와 중복 방지
             const opt = document.createElement('option');
             opt.value = key;
             opt.textContent = key;
@@ -166,6 +193,8 @@ const Equalizer = {
         presetSelect.addEventListener('change', (e) => {
             const p = e.target.value;
             if (this.presets[p]) {
+                this.activeSongPreset = '';
+                this.userGains = [...this.presets[p]];
                 this._updateSlidersTo(this.presets[p]);
                 this._applyCurrentGains();
                 this._saveState();
@@ -173,7 +202,7 @@ const Equalizer = {
         });
     },
 
-    // 오디오 체인 재구성: source → [filters] → [compressor] → analyser → destination
+    // 오디오 체인 재구성: source → [filters] → [compressor] → songGain → analyser → destination
     _rebuildChain() {
         if (!this.audioCtx || !this.source) return;
         
@@ -181,12 +210,13 @@ const Equalizer = {
         this.source.disconnect();
         this.filters.forEach(f => f.disconnect());
         if (this.compressor) this.compressor.disconnect();
+        if (this.songGain) this.songGain.disconnect();
         if (this.analyser) this.analyser.disconnect();
         
         let prevNode = this.source;
         
-        // EQ 필터 체인 (켜져있을 때만)
-        if (this.isEnabled) {
+        // EQ 필터 체인 (켜져있거나 곡별 프리셋이 활성화되었을 때)
+        if (this.isEnabled || this.activeSongPreset) {
             this.filters.forEach(filter => {
                 prevNode.connect(filter);
                 prevNode = filter;
@@ -198,10 +228,61 @@ const Equalizer = {
             prevNode.connect(this.compressor);
             prevNode = this.compressor;
         }
+
+        // 곡별 볼륨 조절 GainNode
+        if (this.songGain) {
+            prevNode.connect(this.songGain);
+            prevNode = this.songGain;
+        }
         
         // 항상 analyser → destination
         prevNode.connect(this.analyser);
         this.analyser.connect(this.audioCtx.destination);
+    },
+
+    // 곡별 볼륨 보정 (-100% ~ +100% -> 0.0 ~ 2.0 게인)
+    setSongVolumeAdjustment(adjPercent) {
+        const clamped = Math.max(-100, Math.min(100, parseInt(adjPercent) || 0));
+        this.songVolumeAdj = clamped;
+        this._applySongGainValue();
+    },
+
+    _applySongGainValue() {
+        if (!this.songGain || !this.audioCtx) return;
+        const gainVal = Math.max(0, 1 + this.songVolumeAdj / 100);
+        try {
+            this.songGain.gain.setTargetAtTime(gainVal, this.audioCtx.currentTime, 0.02);
+        } catch (e) {
+            this.songGain.gain.value = gainVal;
+        }
+    },
+
+    // 곡별 지정 이퀄라이저 프리셋 임시 적용 (사용자 기본 EQ 설정 보존)
+    applySongPreset(presetName) {
+        const toggle = document.getElementById('eq-toggle');
+        const slidersEl = document.getElementById('eq-sliders');
+        const presetSelect = document.getElementById('eq-preset');
+
+        if (presetName && this.presets[presetName]) {
+            this.activeSongPreset = presetName;
+            this.isEnabled = true;
+            this._updateSlidersTo(this.presets[presetName]);
+            this._applyCurrentGains();
+            if (toggle) toggle.checked = true;
+            if (slidersEl) slidersEl.classList.remove('disabled');
+            if (presetSelect) presetSelect.value = presetName;
+            if (this.audioCtx) this._rebuildChain();
+        } else if (this.activeSongPreset) {
+            // 이전 곡이 곡별 프리셋을 쓰고 있었다면 사용자 원래 EQ 상태로 복원
+            this.activeSongPreset = '';
+            this.isEnabled = this.userEnabled;
+            this._updateSlidersTo(this.userGains);
+            this._applyCurrentGains();
+            if (toggle) toggle.checked = this.userEnabled;
+            if (slidersEl) slidersEl.classList.toggle('disabled', !this.userEnabled);
+            if (presetSelect) presetSelect.value = '';
+            if (this.audioCtx) this._rebuildChain();
+        }
     },
 
     toggleNormalization(enabled) {
@@ -233,8 +314,9 @@ const Equalizer = {
     _saveState() {
         const sliders = document.querySelectorAll('.eq-slider');
         const gains = Array.from(sliders).map(s => parseFloat(s.value));
+        this.userGains = gains;
         localStorage.setItem('mp-eq', JSON.stringify({
-            enabled: this.isEnabled,
+            enabled: this.userEnabled,
             gains: gains
         }));
     },

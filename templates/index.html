@@ -9,8 +9,8 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/css/style.css?v=45">
-    <link rel="stylesheet" href="/static/css/player.css?v=27">
+    <link rel="stylesheet" href="/static/css/style.css?v=46">
+    <link rel="stylesheet" href="/static/css/player.css?v=28">
     <link rel="stylesheet" href="/static/css/dialog.css?v=27">
     <link rel="stylesheet" href="/static/css/context-menu.css?v=27">
     
@@ -854,6 +854,7 @@
                         <span>-100%</span>
                         <input type="range" id="info-volume-adj" min="-100" max="100" value="0">
                         <span>+100%</span>
+                        <span id="info-volume-adj-val" style="min-width: 44px; text-align: right; color: var(--accent); font-weight: 600;">0%</span>
                     </div>
                     <label>이퀄라이저</label>
                     <select id="info-equalizer">
@@ -1077,8 +1078,12 @@
                         <kbd style="background: rgba(255,255,255,0.1); padding: 4px 8px; border-radius: 4px; font-family: monospace;">Space</kbd>
                     </div>
                     <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 8px;">
-                        <span>이전 곡 / 다음 곡</span>
+                        <span>5초 되감기 / 빨리감기</span>
                         <div><kbd style="background: rgba(255,255,255,0.1); padding: 4px 8px; border-radius: 4px; font-family: monospace;">&larr;</kbd> / <kbd style="background: rgba(255,255,255,0.1); padding: 4px 8px; border-radius: 4px; font-family: monospace;">&rarr;</kbd></div>
+                    </div>
+                    <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 8px;">
+                        <span>이전 곡 / 다음 곡</span>
+                        <div><kbd style="background: rgba(255,255,255,0.1); padding: 4px 8px; border-radius: 4px; font-family: monospace;">SHIFT</kbd> + <kbd style="background: rgba(255,255,255,0.1); padding: 4px 8px; border-radius: 4px; font-family: monospace;">&larr;</kbd> / <kbd style="background: rgba(255,255,255,0.1); padding: 4px 8px; border-radius: 4px; font-family: monospace;">&rarr;</kbd></div>
                     </div>
                     <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 8px;">
                         <span>볼륨 조절</span>
@@ -1173,11 +1178,11 @@
 
     <!-- ═══ JavaScript ═══ -->
     <script src="/static/js/color-theme.js?v=32"></script>
-    <script src="/static/js/equalizer.js?v=33"></script>
-    <script src="/static/js/player.js?v=44"></script>
+    <script src="/static/js/equalizer.js?v=34"></script>
+    <script src="/static/js/player.js?v=45"></script>
     <script src="/static/js/library.js?v=37"></script>
     <script src="/static/js/context-menu.js?v=37"></script>
-    <script src="/static/js/song-info.js?v=35"></script>
+    <script src="/static/js/song-info.js?v=36"></script>
     <script src="/static/js/playlist.js?v=32"></script>
     <script src="/static/js/mini-player.js?v=38"></script>
     <script src="/static/js/stats.js?v=33"></script>
